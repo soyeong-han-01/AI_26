@@ -1,0 +1,56 @@
+GY-68/BMP180 / Jetson Orin Nano / Linux 5.15 test
+
+[구조]
+센서용 디바이스 트리 노드 추가 없음. 기존 Jetson I2C 컨트롤러 사용.
+module_init -> I2C 7번 0x77 dummy client 등록 -> ID/보정값 확인 -> 문자 장치 등록.
+apptest -> ioctl -> 온도 측정 -> 기압 측정 -> 보정 계산 -> copy_to_user.
+module_exit -> 문자 장치 해제 -> I2C client 해제.
+테스트용 단일 센서 모듈이며 일반적인 i2c_driver/probe 기반 드라이버는 아님.
+
+[파일]
+devtest.c: 커널 모듈
+apptest.c: 측정값 출력
+my_ioctl.h: 공통 ioctl/데이터 정의
+bmp180_calc.h: 정수 보정 계산 (함께 복사할 것)
+Makefile: 제공된 Makefile-led 내용 그대로 복사
+
+[배선: 전원 OFF 상태에서 연결]
+VCC=물리 핀1(3.3V), GND=핀6, SDA=핀3, SCL=핀5.
+
+[실행]
+1. 새 폴더 ~/work/practice/GY68_test 에 이 폴더의 모든 파일을 복사.
+2. cd ~/work/practice/GY68_test
+3. make
+4. lsmod | rg '^devtest'  (rg가 없으면 grep '^devtest')
+   기존 devtest가 있으면 이전 실습 실행 프로그램을 종료하고 sudo rmmod devtest
+5. sudo insmod devtest.ko
+6. sudo dmesg | tail -n 20
+   GY68 ready, bus=7 addr=0x77 ID=0x55 major=120 minor=0 확인.
+7. /dev/mydev가 없을 때만 sudo mknod /dev/mydev c 120 0
+   이미 있으면 ls -l /dev/mydev로 문자 장치 c 및 120, 0 확인.
+8. sudo ./apptest
+9. 반복: sudo watch -n 1 ./apptest  (Ctrl+C로 종료)
+10. 종료: sudo rmmod devtest
+
+[주의/진단]
+- 테스트 중에는 별도 i2cget/i2cdetect나 다른 센서 프로그램을 실행하지 말 것.
+- insmod File exists: lsmod 및 기존 I2C client 상태 확인. 새 파일로 빌드만 해도 기존 모듈은 교체되지 않음.
+- insmod Device or resource busy: major 120 또는 I2C 0x77 주소 충돌 가능. dmesg 결과 전달.
+- major 120 충돌 시 임의로 기존 노드를 바꾸지 말고 결과를 전달.
+- ioctl 실패 시 오류 메시지와 sudo dmesg | tail -n 30 결과 전달.
+- app은 인자 없이 실행. LED/초음파 예제의 L ON/D 인자는 사용하지 않음.
+- 온도 출력은 센서 칩 온도이며 방의 온도와 차이가 날 수 있음.
+- 기압은 절대기압이며 날씨 앱의 해면기압과 다를 수 있음.
+- venv는 이 C/커널 모듈 작업에 영향을 주지 않음.
+
+[검증 상태]
+호스트 gcc: apptest -Wall -Wextra -Werror 컴파일 통과.
+실제 보정 함수: Bosch 예제 입력 UT=27898 UP=23843 -> 15.0 C, 69964 Pa 통과.
+0으로 나누기 방지 검사 통과. UndefinedBehaviorSanitizer 검사 통과.
+Jetson 커널 헤더가 이 작업 환경에는 없으므로 devtest.ko 빌드/센서 실측은 미검증.
+
+[참고]
+Bosch BMP180 datasheet (compensation, oss=0):
+https://www.electronicoscaldas.com/datasheet/BMP180_Bosch.pdf
+Linux I2C device instantiation:
+https://docs.kernel.org/i2c/instantiating-devices.html
